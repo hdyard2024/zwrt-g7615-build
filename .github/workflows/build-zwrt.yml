@@ -96,6 +96,12 @@ jobs:
           if [ "${ALL_KMODS}" = "true" ]; then
             echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
           fi
+          mkdir -p zwrt/files/etc/config
+          cat << 'EOF' > zwrt/files/etc/config/fwupdate
+config fwupdate 'main'
+	option auto_check '1'
+	option repo 'hdyard2024/zwrt-g7615-build'
+EOF
           cd zwrt
           make defconfig
 
