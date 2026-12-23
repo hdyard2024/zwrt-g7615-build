@@ -53,12 +53,57 @@ jobs:
 
       - name: Clone fxfall/ZWRT (next)
         id: zwrt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFIG_FILE: ${{ inputs.config_file || 'configs/g7615.config' }}
         run: |
           git clone --depth=1 -b next https://github.com/fxfall/ZWRT.git zwrt
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          VERSION="25.12-${DATE}"
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "date=${DATE}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=zwrt-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+
+          # fwupdate 以镜像名里的 r<count>-<sha> 与 /etc/openwrt_release 的
+          # DISTRIB_REVISION 比较；shallow clone 会恒定得到 r0，故按上游提交增量累加。
+          LAST=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest")
+          LAST_BODY=$(printf '%s' "$LAST" | jq -r '.body // ""')
+          PREV_SHA=$(printf '%s\n' "$LAST_BODY" | sed -n 's/^- Source: `fxfall\/ZWRT@next` (`\([0-9a-f]*\)`).*/\1/p' | head -1)
+          BASE_COUNT=$(printf '%s\n' "$LAST_BODY" | sed -n 's/^- Base-Commits: \([0-9]*\).*/\1/p' | head -1)
+          BASE_COUNT=${BASE_COUNT:-0}
+
+          COUNT=0
+          if [ -n "$PREV_SHA" ]; then
+            CMP=$(gh api "repos/fxfall/ZWRT/compare/${PREV_SHA}...${SHA}")
+            COUNT=$(printf '%s' "$CMP" | jq -r '.total_commits')
+            printf '%s' "$CMP" | jq -r '.commits[] | "- `\(.sha[0:7])` \(.commit.message | split("\n")[0])"' > "${RUNNER_TEMP}/upstream-commits.txt"
+          else
+            : > "${RUNNER_TEMP}/upstream-commits.txt"
+          fi
+          REV_COUNT=$((BASE_COUNT + COUNT))
+          REVISION="r${REV_COUNT}-${SHA}"
+          echo "revision=${REVISION}" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "- Source: \`fxfall/ZWRT@next\` (\`${SHA}\`)"
+            echo "- Config: \`${CONFIG_FILE}\`"
+            echo "- Version: \`${VERSION}\` (\`${REVISION}\`)"
+            echo "- Base-Commits: ${REV_COUNT}"
+            echo ""
+            if [ -n "$PREV_SHA" ]; then
+              echo "## 上游更新内容（\`${PREV_SHA}..${SHA}\`，${COUNT} 个提交）"
+              if [ -s "${RUNNER_TEMP}/upstream-commits.txt" ]; then
+                cat "${RUNNER_TEMP}/upstream-commits.txt"
+              else
+                echo "- 无新增上游提交（仅重新编译 / 配置变更）"
+              fi
+            else
+              echo "## 上游更新内容"
+              echo "- 首次版本记录，暂无可比的上游提交"
+            fi
+          } > "${RUNNER_TEMP}/notes.md"
 
       - name: Restore ccache & dl cache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
@@ -88,8 +133,14 @@ jobs:
           CONFIG_FILE: ${{ inputs.config_file || 'configs/g7615.config' }}
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
           ALL_KMODS: ${{ inputs.all_kmods || false }}
+          VERSION: ${{ steps.zwrt.outputs.version }}
+          REVISION: ${{ steps.zwrt.outputs.revision }}
         run: |
           cp "${CONFIG_FILE}" zwrt/.config
+          # VERSIONOPT 默认关闭，必须显式开启才能让 VERSION_NUMBER 生效；
+          # 关闭 VERSION_CODE_FILENAMES 以免镜像名重复带 revision 前缀。
+          printf '\nCONFIG_VERSIONOPT=y\nCONFIG_VERSION_NUMBER="%s"\nCONFIG_VERSION_CODE_FILENAMES=n\n' "${VERSION}" >> zwrt/.config
+          printf '%s\n' "${REVISION}" > zwrt/version
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
           fi
@@ -124,9 +175,16 @@ jobs:
       - name: Collect artifacts
         env:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
+          REVISION: ${{ steps.zwrt.outputs.revision }}
         run: |
           mkdir -p release
           find zwrt/bin/targets/zte/zx279133 -maxdepth 1 -type f -exec cp -v {} release/ \;
+          for img in release/*.bin; do
+            [ -f "$img" ] || continue
+            mv "$img" "${img%.bin}-${REVISION}.bin"
+          done
+          rm -f release/sha256sums
+          (cd release && sha256sum * > sha256sums)
           if [ "${ALL_KMODS}" = "true" ] && [ -d zwrt/bin/targets/zte/zx279133/packages ]; then
             tar -C zwrt/bin/targets/zte/zx279133 -cf - packages | zstd -T0 -9 -o release/zwrt-kmods-packages.tar.zst
           fi
@@ -136,8 +194,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.zwrt.outputs.tag }}
-          name: "ZWRT ${{ steps.zwrt.outputs.tag }}"
-          body: |
-            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
-            - Config: `${{ inputs.config_file || 'configs/g7615.config' }}`
+          name: "ZWRT ${{ steps.zwrt.outputs.version }}"
+          body_path: ${{ runner.temp }}/notes.md
           files: release/*
