@@ -137,9 +137,9 @@ jobs:
           REVISION: ${{ steps.zwrt.outputs.revision }}
         run: |
           cp "${CONFIG_FILE}" zwrt/.config
-          # VERSIONOPT 默认关闭，必须显式开启才能让 VERSION_NUMBER 生效；
+          # VERSIONOPT 依赖 IMAGEOPT（默认 n），两者都开启才能让 VERSION_NUMBER 生效；
           # 关闭 VERSION_CODE_FILENAMES 以免镜像名重复带 revision 前缀。
-          printf '\nCONFIG_VERSIONOPT=y\nCONFIG_VERSION_NUMBER="%s"\nCONFIG_VERSION_CODE_FILENAMES=n\n' "${VERSION}" >> zwrt/.config
+          printf '\nCONFIG_IMAGEOPT=y\nCONFIG_VERSIONOPT=y\nCONFIG_VERSION_NUMBER="%s"\nCONFIG_VERSION_CODE_FILENAMES=n\n' "${VERSION}" >> zwrt/.config
           printf '%s\n' "${REVISION}" > zwrt/version
           if [ "${ENABLE_CCACHE}" = "true" ]; then
             printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\n' >> zwrt/.config
