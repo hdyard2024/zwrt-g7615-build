@@ -15,12 +15,50 @@ on:
         description: "同时编译全部 kmod 模块并打包（适合自建 kmod 源）"
         type: boolean
         default: false
+  # 上游 fxfall/ZWRT@next 提交集中在 08:00–次日 02:00（北京时间），02:00–08:00 静默。
+  schedule:
+    - cron: '30 0 * * *'   # 北京 08:30，静默窗口刚结束，覆盖上一整天更新
+    - cron: '30 12 * * *'  # 北京 20:30，覆盖当天白天更新
 
 permissions:
   contents: write
 
+concurrency:
+  group: build-zwrt
+  cancel-in-progress: false
+
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - name: Check upstream new commits
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "schedule" ]; then
+            echo "手动触发，直接编译"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          GH_REMOTE=$(gh api repos/fxfall/ZWRT/commits/next --jq .sha)
+          REMOTE=${GH_REMOTE:0:7}
+          LAST_BODY=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.body // ""')
+          PREV=$(printf '%s\n' "$LAST_BODY" | sed -n 's/^- Source: `fxfall\/ZWRT@next` (`\([0-9a-f]*\)`).*/\1/p' | head -1)
+          echo "upstream=${REMOTE} latest_release=${PREV}"
+          if [ -n "$PREV" ] && [ "$REMOTE" = "$PREV" ]; then
+            echo "上游无新提交，跳过编译"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
