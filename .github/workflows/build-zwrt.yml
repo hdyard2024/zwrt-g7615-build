@@ -17,7 +17,7 @@ on:
         default: false
   # 上游 fxfall/ZWRT@next 提交集中在 08:00–次日 02:00（北京时间），02:00–08:00 静默。
   schedule:
-    - cron: '0 22 * * *'   # 北京 06:00，上游静默窗口（02:00–08:00）内，覆盖上一整天更新
+    - cron: '0 20 * * *'   # UTC 20:00 = 北京 04:00，错峰避开 GitHub 调度高峰，覆盖上一整天更新
 
 permissions:
   contents: write
