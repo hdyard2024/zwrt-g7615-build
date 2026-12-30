@@ -235,3 +235,24 @@ jobs:
           name: "ZWRT ${{ steps.zwrt.outputs.version }}"
           body_path: ${{ runner.temp }}/notes.md
           files: release/*
+
+      - name: Prune old releases (keep latest 5)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: '5'
+        run: |
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            | jq -s 'add | sort_by(.published_at) | reverse' \
+            > "${RUNNER_TEMP}/releases.json"
+          COUNT=$(jq 'length' "${RUNNER_TEMP}/releases.json")
+          echo "releases=${COUNT} keep=${KEEP}"
+          if [ "${COUNT}" -le "${KEEP}" ]; then
+            echo "Nothing to prune"
+            exit 0
+          fi
+          jq -r --argjson keep "${KEEP}" '.[$keep:][] | "\(.id)\t\(.tag_name)"' "${RUNNER_TEMP}/releases.json" \
+          | while IFS=$'\t' read -r id tag; do
+              echo "Deleting release ${tag} (id=${id})"
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${tag}" || true
+            done
